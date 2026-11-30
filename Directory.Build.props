@@ -1,5 +1,8 @@
 <Project>
     <PropertyGroup>
+        <Nullable>enable</Nullable>
+		<LangVersion>latest</LangVersion>
+
 	    <!-- 生成 XML 文档，DocFX 需要 -->
 	    <GenerateDocumentationFile>true</GenerateDocumentationFile>
 

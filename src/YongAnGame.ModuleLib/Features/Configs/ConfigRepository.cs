@@ -12,12 +12,16 @@ namespace YongAnGame.ModuleLib.Features.Configs;
 /// <see cref="IConfigRepository"/> 的默认实现
 /// </summary>
 /// <remarks>
-/// 使用 <see cref="IConfigSerializer"/> 处理实际的反序列化，
+/// 使用 <see cref="IConfigSerializer"/> 处理实际的反序列化与序列化，
 /// 自身只负责文件定位、缓存与哈希计算
 /// <para>
 /// 线程安全：使用 <see cref="ConcurrentDictionary{TKey, TValue}"/> 存储状态，
 /// 所有成员均可并发调用。卸载操作建议与加载串行化，
 /// 避免并发卸载共享根目录配置的分组
+/// </para>
+/// <para>
+/// 保存写入后会把配置同步进缓存并刷新 <see cref="Sha256"/> 记录，
+/// 因此保存后无需再调用 <see cref="Load(Type, Type, string, bool)"/>
 /// </para>
 /// </remarks>
 public partial class ConfigRepository(
@@ -152,11 +156,13 @@ public partial class ConfigRepository(
         => Load(typeof(TClass), typeof(TConfig), itemId, isRoot);
 
     /// <inheritdoc/>
-    public void Load()
+    public int Load()
     {
+        int loaded = 0;
         foreach ((Type classType, (Type configType, bool isRoot)) in _typeConfigs)
         {
-            string directory = Path.Combine(options.ModPath, modId, classType.Name[1..]);
+            // 按分组的 isRoot 语义选择扫描目录，与 FindConfigPath 保持一致
+            string directory = GetConfigDirectory(classType, isRoot);
             if (!Directory.Exists(directory))
             {
                 continue;
@@ -177,9 +183,14 @@ public partial class ConfigRepository(
                     continue;
                 }
 
-                Load(classType, configType, itemId, isRoot);
+                if (Load(classType, configType, itemId, isRoot))
+                {
+                    loaded++;
+                }
             }
         }
+
+        return loaded;
     }
 
     /// <inheritdoc/>
@@ -198,6 +209,139 @@ public partial class ConfigRepository(
         }
 
         return true;
+    }
+
+    /// <inheritdoc/>
+    public bool Save(Type classType, string itemId, object config, bool isRoot = false)
+    {
+        ArgumentNullException.ThrowIfNull(classType);
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentException.ThrowIfNullOrWhiteSpace(itemId);
+
+        string className = classType.Name[1..];
+
+        if (!_typeConfigs.ContainsKey(classType))
+        {
+            LogSaveUnknownGroup(logger, itemId, className);
+            return false;
+        }
+
+        string directory = GetConfigDirectory(classType, isRoot);
+        if (!Directory.Exists(directory))
+        {
+            LogSaveDirectoryMissing(logger, itemId, className, directory);
+            return false;
+        }
+
+        string? extension = ResolveSaveExtension(classType, itemId, isRoot);
+        if (extension is null)
+        {
+            LogSaveExtensionMissing(logger, itemId, className);
+            return false;
+        }
+
+        string path = Path.Combine(directory, itemId + extension);
+
+        string content;
+        try
+        {
+            content = Serializer.Serialize(config);
+        }
+        catch (SerializationException ex)
+        {
+            LogSerializeFailed(logger, ex, itemId, className, path);
+            return false;
+        }
+
+        try
+        {
+            File.WriteAllText(path, content);
+        }
+        catch (IOException ex)
+        {
+            LogWriteFileFailed(logger, ex, itemId, className, path);
+            return false;
+        }
+
+        // 保存前记录旧路径，路径变化时用于清理不再被引用的哈希
+        string? oldPath = null;
+        if (_loadedPaths.TryGetValue(classType, out ConcurrentDictionary<string, string>? paths)
+            && paths.TryGetValue(itemId, out string? existing))
+        {
+            oldPath = existing;
+        }
+
+        // 同步缓存与路径记录
+        _loadedConfigs
+            .GetOrAdd(classType, static _ => new ConcurrentDictionary<string, object>())
+            [itemId] = config;
+        _loadedPaths
+            .GetOrAdd(classType, static _ => new ConcurrentDictionary<string, string>())
+            [itemId] = path;
+
+        // 更新哈希记录
+        _configSha256s[path] = content.Sha256Text();
+
+        // 路径发生变化且旧路径不再被任何已加载项引用时，移除旧哈希
+        if (oldPath is not null
+            && !string.Equals(oldPath, path, StringComparison.Ordinal)
+            && !IsPathReferenced(oldPath))
+        {
+            _configSha256s.TryRemove(oldPath, out _);
+        }
+
+        LogSaveCompleted(logger, itemId, className);
+        return true;
+    }
+
+    /// <inheritdoc/>
+    public bool Save<TClass, TConfig>(string itemId, TConfig config, bool isRoot = false)
+        => Save(typeof(TClass), itemId, config!, isRoot);
+
+    /// <inheritdoc/>
+    public int Save(Type classType)
+    {
+        ArgumentNullException.ThrowIfNull(classType);
+
+        string className = classType.Name[1..];
+
+        if (!_typeConfigs.TryGetValue(classType, out (Type configType, bool isRoot) info))
+        {
+            LogSaveUnknownGroup(logger, "(all)", className);
+            return 0;
+        }
+
+        if (!_loadedConfigs.TryGetValue(classType, out ConcurrentDictionary<string, object>? table))
+        {
+            return 0;
+        }
+
+        int count = 0;
+        foreach (KeyValuePair<string, object> pair in table)
+        {
+            if (Save(classType, pair.Key, pair.Value, info.isRoot))
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    /// <inheritdoc/>
+    public int Save<TClass>()
+        => Save(typeof(TClass));
+
+    /// <inheritdoc/>
+    public int Save()
+    {
+        int count = 0;
+        foreach (Type classType in _typeConfigs.Keys)
+        {
+            count += Save(classType);
+        }
+
+        return count;
     }
 
     /// <inheritdoc/>
@@ -231,7 +375,7 @@ public partial class ConfigRepository(
         => Unload(typeof(TClass), itemId);
 
     /// <inheritdoc/>
-    public bool Unload(Type classType)
+    public int Unload(Type classType)
     {
         ArgumentNullException.ThrowIfNull(classType);
 
@@ -240,7 +384,7 @@ public partial class ConfigRepository(
         if (!_loadedConfigs.TryGetValue(classType, out ConcurrentDictionary<string, object>? table))
         {
             LogUnloadUnknownGroup(logger, className);
-            return false;
+            return 0;
         }
 
         int count = table.Count;
@@ -260,15 +404,15 @@ public partial class ConfigRepository(
         }
 
         LogConfigGroupUnloaded(logger, className, count);
-        return true;
+        return count;
     }
 
     /// <inheritdoc/>
-    public bool Unload<TClass>()
+    public int Unload<TClass>()
         => Unload(typeof(TClass));
 
     /// <inheritdoc/>
-    public void UnloadAll()
+    public int Unload()
     {
         int count = 0;
         foreach (Type classType in _typeConfigs.Keys)
@@ -283,6 +427,7 @@ public partial class ConfigRepository(
         _loadedPaths.Clear();
         _configSha256s.Clear();
         LogAllConfigsUnloaded(logger, count);
+        return count;
     }
 
     /// <summary>
@@ -312,9 +457,7 @@ public partial class ConfigRepository(
     /// </summary>
     private string? FindConfigPath(Type classType, string itemId, bool isRoot)
     {
-        string directory = isRoot
-            ? Path.Combine(options.ModPath, modId)
-            : Path.Combine(options.ModPath, modId, classType.Name[1..]);
+        string directory = GetConfigDirectory(classType, isRoot);
 
         foreach (string extension in Serializer.Extensions)
         {
@@ -327,6 +470,53 @@ public partial class ConfigRepository(
         return null;
     }
 
+    /// <summary>
+    /// 获取分组对应的配置目录
+    /// </summary>
+    /// <param name="classType">配置分组类型</param>
+    /// <param name="isRoot">是否使用 MOD 根目录</param>
+    private string GetConfigDirectory(Type classType, bool isRoot)
+        => isRoot
+            ? Path.Combine(options.ModPath, modId)
+            : Path.Combine(options.ModPath, modId, classType.Name[1..]);
+
+    /// <summary>
+    /// 确定保存时使用的文件扩展名
+    /// </summary>
+    /// <remarks>
+    /// 优先级：已加载路径的扩展名 → 目录中已存在文件的扩展名 →
+    /// <see cref="IConfigSerializer.Extensions"/> 声明的第一个扩展名。
+    /// 序列化器未声明任何扩展名时返回 <see langword="null"/>
+    /// </remarks>
+    private string? ResolveSaveExtension(Type classType, string itemId, bool isRoot)
+    {
+        if (_loadedPaths.TryGetValue(classType, out ConcurrentDictionary<string, string>? paths)
+            && paths.TryGetValue(itemId, out string? existingPath))
+        {
+            string existingExtension = Path.GetExtension(existingPath);
+            if (!string.IsNullOrEmpty(existingExtension))
+            {
+                return existingExtension;
+            }
+        }
+
+        string directory = GetConfigDirectory(classType, isRoot);
+        foreach (string extension in Serializer.Extensions)
+        {
+            string candidate = Path.Combine(directory, itemId + extension);
+            if (File.Exists(candidate))
+            {
+                return extension;
+            }
+        }
+
+        // 序列化器可能未声明任何扩展名，此时无法确定文件名，交由调用方按缺失处理
+        return Serializer.Extensions.Count > 0 ? Serializer.Extensions[0] : null;
+    }
+
+    /// <summary>
+    /// 判断扩展名是否被当前序列化器支持
+    /// </summary>
     private bool IsSupportedExtension(string extension)
         => Serializer.Extensions.Contains(extension, StringComparer.OrdinalIgnoreCase);
 }

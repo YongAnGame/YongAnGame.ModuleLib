@@ -1,9 +1,7 @@
 ﻿<Project Sdk="MSTest.Sdk/4.5.2">
 
   <PropertyGroup>
-    <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
     <UseVSTest>true</UseVSTest>
 	<NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>

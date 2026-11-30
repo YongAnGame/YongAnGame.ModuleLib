@@ -666,7 +666,7 @@ public class ConfigRepositoryTests
         WriteConfig(typeof(WeaponConfig), "sword_01", """{"stringId":"sword_01"}""");
         repo.Load();
 
-        repo.UnloadAll();
+        repo.Unload();
 
         Assert.IsEmpty(repo.GetAllId<CharacterConfig>());
         Assert.IsEmpty(repo.GetAllId<WeaponConfig>());
@@ -679,7 +679,7 @@ public class ConfigRepositoryTests
         repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
         repo.Add(typeof(WeaponConfig), (typeof(WeaponData), false));
 
-        repo.UnloadAll();
+        repo.Unload();
 
         var types = repo.GetAllConfigType().ToList();
         Assert.Contains(typeof(CharacterConfig), types);
@@ -697,7 +697,7 @@ public class ConfigRepositoryTests
         repo.Load();
         Assert.AreNotEqual(emptyHash, repo.Sha256);
 
-        repo.UnloadAll();
+        repo.Unload();
 
         Assert.AreEqual(emptyHash, repo.Sha256);
     }
@@ -713,17 +713,17 @@ public class ConfigRepositoryTests
         repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
         WriteConfig(typeof(CharacterConfig), "char_001", """{"stringId":"char_001"}""");
 
-        int successCount = 0;
+        int countCount = 0;
 
         Parallel.For(0, 50, _ =>
         {
             if (repo.Load<CharacterConfig, CharacterData>("char_001"))
             {
-                Interlocked.Increment(ref successCount);
+                Interlocked.Increment(ref countCount);
             }
         });
 
-        Assert.AreEqual(1, successCount);
+        Assert.AreEqual(1, countCount);
     }
 
     [TestMethod]
@@ -783,17 +783,17 @@ public class ConfigRepositoryTests
     {
         ConfigRepository repo = CreateRepo();
 
-        int successCount = 0;
+        int countCount = 0;
 
         Parallel.For(0, 50, _ =>
         {
             if (repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false)))
             {
-                Interlocked.Increment(ref successCount);
+                Interlocked.Increment(ref countCount);
             }
         });
 
-        Assert.AreEqual(1, successCount);
+        Assert.AreEqual(1, countCount);
     }
 
     [TestMethod]
@@ -804,17 +804,17 @@ public class ConfigRepositoryTests
         WriteConfig(typeof(CharacterConfig), "char_001", """{"stringId":"char_001"}""");
         repo.Load<CharacterConfig, CharacterData>("char_001");
 
-        int successCount = 0;
+        int countCount = 0;
 
         Parallel.For(0, 50, _ =>
         {
             if (repo.Unload<CharacterConfig>("char_001"))
             {
-                Interlocked.Increment(ref successCount);
+                Interlocked.Increment(ref countCount);
             }
         });
 
-        Assert.AreEqual(1, successCount);
+        Assert.AreEqual(1, countCount);
     }
 
     // ══════════════════════════════════════════════

@@ -78,4 +78,46 @@ public partial class ConfigRepository
         Level = LogLevel.Warning,
         Message = "尝试卸载未注册的{ConfigTypeName}类型")]
     private static partial void LogUnloadUnknownGroup(ILogger logger, string configTypeName);
+
+    [LoggerMessage(
+        EventId = 1013,
+        Level = LogLevel.Warning,
+        Message = "无法保存{ConfigId}到{ConfigTypeName}类型，因为指定的{ConfigTypeName}类型未注册")]
+    private static partial void LogSaveUnknownGroup(ILogger logger, string configId, string configTypeName);
+
+    [LoggerMessage(
+        EventId = 1014,
+        Level = LogLevel.Warning,
+        Message = "无法保存{ConfigId}到{ConfigTypeName}类型，因为目标目录不存在：{Path}")]
+    private static partial void LogSaveDirectoryMissing(ILogger logger, string configId, string configTypeName, string path);
+
+    [LoggerMessage(
+        EventId = 1015,
+        Level = LogLevel.Warning,
+        Message = "无法保存{ConfigId}到{ConfigTypeName}类型，因为序列化器未声明可写扩展名")]
+    private static partial void LogSaveExtensionMissing(ILogger logger, string configId, string configTypeName);
+
+    [LoggerMessage(
+        EventId = 1016,
+        Level = LogLevel.Error,
+        Message = "无法保存{ConfigId}到{ConfigTypeName}类型，因为序列化配置失败：{Path}")]
+    private static partial void LogSerializeFailed(ILogger logger, Exception ex, string configId, string configTypeName, string path);
+
+    [LoggerMessage(
+        EventId = 1017,
+        Level = LogLevel.Error,
+        Message = "无法保存{ConfigId}到{ConfigTypeName}类型，因为写入文件失败：{Path}")]
+    private static partial void LogWriteFileFailed(ILogger logger, Exception ex, string configId, string configTypeName, string path);
+
+    [LoggerMessage(
+        EventId = 1018,
+        Level = LogLevel.Information,
+        Message = "完成保存{ConfigId}到{ConfigTypeName}类型")]
+    private static partial void LogSaveCompleted(ILogger logger, string configId, string configTypeName);
+
+    [LoggerMessage(
+        EventId = 1019,
+        Level = LogLevel.Warning,
+        Message = "尝试保存未注册的{ConfigTypeName}类型，跳过该分组")]
+    private static partial void LogSaveUnknownGroupType(ILogger logger, string configTypeName);
 }
