@@ -12,7 +12,7 @@
 | 项 | 要求 |
 |----|------|
 | .NET SDK | 10.0 或更高 |
-| IDE | Visual Studio 2022+  |
+| IDE | Visual Studio 2026 |
 | 目标框架 | `net10.0` / `net8.0` / `netstandard2.1` / `netstandard2.0` / `net48` |
 
 ## 拉取代码
@@ -147,7 +147,7 @@ public Result Query()
 
 ### 异常
 
-- 底层库异常（`JsonException`、`YamlException`）必须包装为 `SerializationException`
+- 格式错误与文件 IO 失败必须包装为 `SerializationException`，不直接暴露底层格式异常
 - 参数校验用 `ArgumentException.ThrowIfNullOrWhiteSpace` 等方法
 - 不要在 `TryXxx` 方法中抛异常
 
@@ -156,11 +156,11 @@ public Result Query()
 代码需兼容所有目标框架。使用 `#if` 条件编译处理缺失的 API：
 
 ```csharp
-#if NET7_0_OR_GREATER
+#if NET8_0_OR_GREATER
     , IParsable<Id>
 #endif
 
-#if NET9_0_OR_GREATER
+#if NET10_0_OR_GREATER
     private readonly Lock _lock = new();
 #else
     private readonly object _lock = new();
@@ -186,20 +186,24 @@ dotnet test
 示例：
 
 ```csharp
-[Fact]
-public void TryParse_NullInput_ReturnsFalse()
+[TestClass]
+public class IdTests
 {
-    bool result = Id.TryParse(null, null, out _);
-    Assert.False(result);
-}
+    [TestMethod]
+    public void TryParse_NullInput_ReturnsFalse()
+    {
+        bool result = Id.TryParse(null, null, out _);
+        Assert.IsFalse(result);
+    }
 
-[Fact]
-public void AddTypeConverter_Concurrent_AllApplied()
-{
-    var serializer = new JsonConfigSerializer();
-    Parallel.For(0, 10, _ => serializer.AddTypeConverter(new TestConverter()));
+    [TestMethod]
+    public void AddTypeConverter_Concurrent_AllApplied()
+    {
+        var serializer = new JsonConfigSerializer();
+        Parallel.For(0, 10, _ => serializer.AddTypeConverter(new TestConverter()));
 
-    // 验证不崩溃、转换器数量正确
+        // 验证不崩溃、转换器数量正确
+    }
 }
 ```
 

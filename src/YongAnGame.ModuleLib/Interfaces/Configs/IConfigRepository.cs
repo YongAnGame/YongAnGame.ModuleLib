@@ -10,9 +10,14 @@ namespace YongAnGame.ModuleLib.Interfaces.Configs;
 /// 配置格式由 <see cref="Serializer"/> 决定，具体文件扩展名由该序列化器声明
 /// 同一配置项只加载一次，重复加载会被跳过
 /// <para>
-/// 线程安全：所有成员均可并发调用
+/// 线程安全：所有成员均可并发调用。
 /// 实现内部使用 <see cref="System.Collections.Concurrent.ConcurrentDictionary{TKey, TValue}"/>
-/// 保存状态，读路径无锁，写路径依赖原子操作
+/// 保存状态，查询路径无锁；会修改缓存的操作由同一把锁串行化，
+/// 因此并发加载、保存与卸载不会丢失更新
+/// </para>
+/// <para>
+/// <c>itemId</c> 是配置文件名（不含扩展名），不能包含路径分隔符、卷标或非法文件名字符，
+/// 也不能是 "." 或 ".."；<c>modId</c> 同理
 /// </para>
 /// <para>
 /// 典型生命周期：启动阶段并发调用 <see cref="Add"/> 与 <see cref="Load()"/>，
@@ -142,7 +147,7 @@ public interface IConfigRepository
     /// 已加载的配置项不会重复加载，也不计入返回值
     /// <para>
     /// 线程安全：可并发调用
-    /// 遍历分组时看到的是调用瞬间的快照，期间新增的分组可能不被本次加载
+    /// 遍历分组期间其他写操作不会阻塞；期间新增的分组可能不被本次加载
     /// </para>
     /// <para>
     /// 单个配置项加载失败只记录日志并跳过，不影响其余项的加载；
@@ -165,9 +170,14 @@ public interface IConfigRepository
     /// <remarks>
     /// 线程安全：可并发调用
     /// <para>
-    /// 并发加载同一项时只有一个线程成功，其余返回 false 并记录 Warning
+    /// 并发加载同一项时只有一个线程成功，其余返回 false 并记录 Warning；
+    /// 若读取文件期间分组被并发卸载，本次加载同样返回 false，
+    /// 不会把配置写入已被替换的缓存表
     /// </para>
     /// </remarks>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="itemId"/> 为 null、空白或包含路径分隔符 / 非法文件名字符
+    /// </exception>
     bool Load(Type classType, Type configType, string itemId, bool isRoot = false);
 
     /// <summary>
@@ -184,6 +194,9 @@ public interface IConfigRepository
     /// <remarks>
     /// 线程安全：可并发调用
     /// </remarks>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="itemId"/> 为 null、空白或包含路径分隔符 / 非法文件名字符
+    /// </exception>
     bool Load<TClass, TConfig>(string itemId, bool isRoot = false);
 
     /// <summary>
@@ -206,7 +219,7 @@ public interface IConfigRepository
     /// 同时更新该文件在 <see cref="Sha256"/> 中的哈希记录
     /// </para>
     /// <para>
-    /// 并发保存同一项时写入顺序不确定，最终文件内容对应最后完成的写入；
+    /// 并发保存同一项时写入与缓存更新由锁串行化，最终文件内容对应最后完成的写入；
     /// 该操作是阻塞的磁盘 IO，避免在高频路径中调用
     /// </para>
     /// <para>
@@ -216,7 +229,9 @@ public interface IConfigRepository
     /// <exception cref="ArgumentNullException">
     /// <paramref name="classType"/> 或 <paramref name="config"/> 为 null
     /// </exception>
-    /// <exception cref="ArgumentException"><paramref name="itemId"/> 为 null 或空白</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="itemId"/> 为 null、空白或包含路径分隔符 / 非法文件名字符
+    /// </exception>
     bool Save(Type classType, string itemId, object config, bool isRoot = false);
 
     /// <summary>
@@ -236,7 +251,9 @@ public interface IConfigRepository
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="config"/> 为 null</exception>
-    /// <exception cref="ArgumentException"><paramref name="itemId"/> 为 null 或空白</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="itemId"/> 为 null、空白或包含路径分隔符 / 非法文件名字符
+    /// </exception>
     bool Save<TClass, TConfig>(string itemId, TConfig config, bool isRoot = false);
 
     /// <summary>
@@ -298,8 +315,8 @@ public interface IConfigRepository
     /// 该操作不会删除磁盘上未被加载的文件，磁盘与缓存之间可能出现“缓存中没有的旧文件仍然存在”的残留
     /// </item>
     /// <item>
-    /// 保存期间若并发发生 <see cref="Load()"/> 或 <see cref="Unload()"/>，
-    /// 写出的结果可能对应某一中间状态，不保证是一次完整一致的快照
+    /// 保存期间其他写操作（单项加载、卸载）会等待同一把锁，
+    /// 因此写出内容对应保存开始时的缓存状态，不会与其他写操作交错
     /// </item>
     /// <item>
     /// 该操作会按配置项数量执行磁盘写入，属于耗时的 IO 密集型操作，
@@ -331,7 +348,9 @@ public interface IConfigRepository
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="classType"/> 为 null</exception>
-    /// <exception cref="ArgumentException"><paramref name="itemId"/> 为 null 或空白</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="itemId"/> 为 null、空白或包含路径分隔符 / 非法文件名字符
+    /// </exception>
     bool Unload(Type classType, string itemId);
 
     /// <summary>
@@ -346,7 +365,9 @@ public interface IConfigRepository
     /// 仅从缓存中移除配置对象，不删除磁盘文件
     /// </para>
     /// </remarks>
-    /// <exception cref="ArgumentException"><paramref name="itemId"/> 为 null 或空白</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="itemId"/> 为 null、空白或包含路径分隔符 / 非法文件名字符
+    /// </exception>
     bool Unload<TClass>(string itemId);
 
     /// <summary>

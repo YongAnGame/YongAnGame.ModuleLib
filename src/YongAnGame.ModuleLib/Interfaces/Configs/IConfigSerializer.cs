@@ -12,8 +12,8 @@ namespace YongAnGame.ModuleLib.Interfaces.Configs;
 /// 实现要求：
 /// <list type="bullet">
 ///   <item>线程安全——所有成员均可并发调用</item>
-///   <item>抛出 <see cref="SerializationException"/> 而不是底层异常</item>
-///   <item>格式错误时给出包含文件位置的信息</item>
+///   <item>格式错误与文件 IO 失败包装为 <see cref="SerializationException"/>，不直接暴露底层格式异常</item>
+///   <item>格式错误时尽量给出文件位置（行 / 列或 JSON 路径）</item>
 /// </list>
 /// </remarks>
 public interface IConfigSerializer

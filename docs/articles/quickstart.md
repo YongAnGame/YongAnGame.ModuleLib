@@ -61,7 +61,7 @@ Mods/
 ```csharp
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using YongAnGame.ModuleLib.Features;
+using YongAnGame.ModuleLib.Components;
 using YongAnGame.ModuleLib.Features.Configs;
 using YongAnGame.ModuleLib.Features.Serializers;
 using YongAnGame.ModuleLib.Interfaces.Configs;
@@ -127,7 +127,9 @@ public sealed class GridCellConverter : JsonConverter<GridCell>
         Type typeToConvert,
         JsonSerializerOptions options)
     {
-        // 解析逻辑
+        var text = reader.GetString()!;
+        var parts = text.Split(',');
+        return new GridCell(int.Parse(parts[0]), int.Parse(parts[1]));
     }
 
     public override void Write(
@@ -135,7 +137,7 @@ public sealed class GridCellConverter : JsonConverter<GridCell>
         GridCell value,
         JsonSerializerOptions options)
     {
-        // 写入逻辑
+        writer.WriteStringValue($"{value.X},{value.Y}");
     }
 }
 

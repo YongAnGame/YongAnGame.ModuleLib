@@ -37,6 +37,39 @@ public class ConfigRepositoryTests
         public string ModPath { get; } = modPath;
     }
 
+    /// <summary>
+    /// 在反序列化阶段阻塞的序列化器包装，用于确定性地制造 Load 与 Unload 的交错
+    /// </summary>
+    private sealed class BlockingSerializer(IConfigSerializer inner) : IConfigSerializer
+    {
+        public ManualResetEventSlim Entered { get; } = new();
+
+        public ManualResetEventSlim Release { get; } = new();
+
+        public IReadOnlyList<string> Extensions => inner.Extensions;
+
+        public void AddTypeConverter(object converter) => inner.AddTypeConverter(converter);
+
+        public T? Deserialize<T>(string text) where T : class
+            => inner.Deserialize<T>(text);
+
+        public object? Deserialize(string text, Type type)
+        {
+            Entered.Set();
+            Release.Wait(TimeSpan.FromSeconds(10));
+            return inner.Deserialize(text, type);
+        }
+
+        public string Serialize<T>(T value) where T : class
+            => inner.Serialize(value);
+
+        public T? DeserializeFromFile<T>(string filePath) where T : class
+            => inner.DeserializeFromFile<T>(filePath);
+
+        public void SerializeToFile<T>(T value, string filePath) where T : class
+            => inner.SerializeToFile(value, filePath);
+    }
+
     // ──────────────────────────────────────────────
     // 测试基础设施
     // ──────────────────────────────────────────────
@@ -231,6 +264,44 @@ public class ConfigRepositoryTests
 
         Assert.ThrowsExactly<ArgumentNullException>(
             () => repo.Load(typeof(CharacterConfig), null!, "x"));
+    }
+
+    [TestMethod]
+    public void Load_ItemIdWithPathSeparator_Throws()
+    {
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+
+        Assert.ThrowsExactly<ArgumentException>(
+            () => repo.Load<CharacterConfig, CharacterData>("../escape"));
+    }
+
+    [TestMethod]
+    public void Save_ItemIdWithPathSeparator_Throws()
+    {
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+
+        Assert.ThrowsExactly<ArgumentException>(
+            () => repo.Save<CharacterConfig, CharacterData>(
+                "../escape", new CharacterData { StringId = "escape" }));
+    }
+
+    [TestMethod]
+    public void Unload_ItemIdWithPathSeparator_Throws()
+    {
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+
+        Assert.ThrowsExactly<ArgumentException>(
+            () => repo.Unload<CharacterConfig>("../escape"));
+    }
+
+    [TestMethod]
+    public void Constructor_ModIdWithPathSeparator_Throws()
+    {
+        Assert.ThrowsExactly<ArgumentException>(
+            () => new ConfigRepository(s_logger, _options, _serializer, "../escape"));
     }
 
     // ══════════════════════════════════════════════
@@ -574,24 +645,24 @@ public class ConfigRepositoryTests
     // ══════════════════════════════════════════════
 
     [TestMethod]
-    public void Unload_Group_ReturnsTrue()
+    public void Unload_Group_Empty_ReturnsZero()
     {
         ConfigRepository repo = CreateRepo();
         repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
 
-        bool result = repo.Unload<CharacterConfig>();
+        int result = repo.Unload<CharacterConfig>();
 
-        Assert.IsTrue(result);
+        Assert.AreEqual(0, result);
     }
 
     [TestMethod]
-    public void Unload_Group_Unregistered_ReturnsFalse()
+    public void Unload_Group_Unregistered_ReturnsZero()
     {
         ConfigRepository repo = CreateRepo();
 
-        bool result = repo.Unload<CharacterConfig>();
+        int result = repo.Unload<CharacterConfig>();
 
-        Assert.IsFalse(result);
+        Assert.AreEqual(0, result);
     }
 
     [TestMethod]
@@ -653,11 +724,11 @@ public class ConfigRepositoryTests
     }
 
     // ══════════════════════════════════════════════
-    // UnloadAll
+    // Unload（全部）
     // ══════════════════════════════════════════════
 
     [TestMethod]
-    public void UnloadAll_ClearsAllItems()
+    public void Unload_ClearsAllItems()
     {
         ConfigRepository repo = CreateRepo();
         repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
@@ -673,7 +744,7 @@ public class ConfigRepositoryTests
     }
 
     [TestMethod]
-    public void UnloadAll_KeepsGroupsRegistered()
+    public void Unload_KeepsGroupsRegistered()
     {
         ConfigRepository repo = CreateRepo();
         repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
@@ -687,7 +758,7 @@ public class ConfigRepositoryTests
     }
 
     [TestMethod]
-    public void UnloadAll_ResetsSha256()
+    public void Unload_ResetsSha256()
     {
         ConfigRepository repo = CreateRepo();
         repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
@@ -776,6 +847,30 @@ public class ConfigRepositoryTests
         }, TestContext.CancellationToken);
 
         Task.WaitAll([loadTask, queryTask], TestContext.CancellationToken);
+    }
+
+    [TestMethod]
+    public void Load_ConcurrentUnloadGroup_DoesNotReportLostLoad()
+    {
+        var blocking = new BlockingSerializer(new JsonConfigSerializer());
+        ConfigRepository repo = new(s_logger, _options, blocking, _modId);
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+        WriteConfig(typeof(CharacterConfig), "char_001", """{"stringId":"char_001"}""");
+
+        Task<bool> loadTask = Task.Run(
+            () => repo.Load<CharacterConfig, CharacterData>("char_001"),
+            TestContext.CancellationToken);
+
+        // 等待 Load 捕获分组表并进入反序列化后，再并发卸载整个分组
+        bool entered = blocking.Entered.Wait(TimeSpan.FromSeconds(10), TestContext.CancellationToken);
+        int unloaded = entered ? repo.Unload<CharacterConfig>() : -1;
+        blocking.Release.Set();
+        bool loaded = loadTask.GetAwaiter().GetResult();
+
+        Assert.IsTrue(entered);
+        Assert.AreEqual(0, unloaded);
+        Assert.IsFalse(loaded);
+        Assert.IsFalse(repo.TryGetValue<CharacterConfig, CharacterData>("char_001", out _));
     }
 
     [TestMethod]

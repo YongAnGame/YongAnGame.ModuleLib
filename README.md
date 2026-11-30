@@ -8,7 +8,7 @@
 
 - **多种格式支持**：JSON、YAML，通过统一接口 `IConfigSerializer` 抽象，换格式不改调用方
 - **格式工厂**：`IConfigSerializerFactory` 按文件扩展名选择合适的序列化器
-- **线程安全**：所有公开接口承诺并发安全；仓储实现读路径无锁，写路径依赖原子操作
+- **线程安全**：所有公开接口承诺并发安全；仓储实现读路径无锁，写操作由同一把锁串行化
 - **结构化标识符**：`Id` 支持 `ModId.ItemId:SubId` 格式，内置多维度比较方法
 - **面向 MOD 的配置仓储**：`IConfigRepository` 负责目录扫描、缓存、哈希，支持 `Unload` + `Load` 组合实现热重载
 - **日志抽象**：仓储只依赖 `Microsoft.Extensions.Logging.ILogger`，不绑定具体日志实现
@@ -53,7 +53,7 @@ void SerializeToFile<T>(T value, string filePath) where T : class;
 所有实现遵守以下约定：
 
 - 线程安全，所有成员均可并发调用
-- 底层异常统一包装为 `SerializationException`
+- 格式错误与文件 IO 失败统一包装为 `SerializationException`
 - 错误消息中包含文件位置信息
 - 新增转换器后立即生效，不影响正在进行的序列化
 
@@ -78,16 +78,17 @@ var jsonSerializer = factory.ForFile("config.json"); // → 默认 JSON
 ```csharp
 IConfigRepository repo = new ConfigRepository(logger, options, serializer, "example_mod");
 
-repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+// 分组类型必须是接口：目录名 = 接口名去掉首字母 I
+repo.Add(typeof(ICharacterConfig), (typeof(CharacterData), false));
 repo.Load();
 
-if (repo.TryGetValue<CharacterConfig, CharacterData>("char_001", out var data))
+if (repo.TryGetValue<ICharacterConfig, CharacterData>("char_001", out var data))
 {
     // 使用 data
 }
 ```
 
-内部使用 `ConcurrentDictionary` 保存状态，加载与查询可并发进行
+内部使用 `ConcurrentDictionary` 保存状态，查询与加载可并发进行；会修改缓存的操作由同一把锁串行化。`itemId` 必须是单个文件名（不含扩展名），不能包含路径分隔符
 
 ### 标准仓储（`IStandardRepository<TKey, TData>`）
 
@@ -127,7 +128,7 @@ id.SameAll(other);           // 完全相等
 ```
 
 - `SubId` 省略时按 0 处理，`a.b` 与 `a.b:0` 表示同一个 Id
-- 实现了 `IParsable<Id>`，可在泛型约束中统一处理
+- `net8.0` 及以上目标实现了 `IParsable<Id>`，可在泛型约束中统一处理
 - 不可变值类型，天然线程安全
 
 ## 多目标框架兼容
@@ -151,9 +152,9 @@ ArgumentOutOfRangeException.ThrowIfNegative(subId);
 
 ## 环境要求
 
-- **核心库**：`.NET 9.0` 或更高（使用了 `System.Threading.Lock`）
-- **多目标兼容**：可同时编译 `netstandard2.0` / `netstandard2.1` / `net48` / `net8.0` 旧框架
-- **C# 14 扩展成员**：需要 `.NET 10 SDK` 或支持该特性的编译器
+- **目标框架**：`netstandard2.0` / `netstandard2.1` / `net48` / `net8.0` / `net10.0`
+- **构建 SDK**：`.NET 10 SDK` 或更高（源码使用 C# 14 扩展成员；测试项目含 `net11.0` 目标，构建/测试解决方案需 .NET 11 SDK）
+- **`System.Threading.Lock`**：仅在 `net10.0` 目标启用，低版本自动回退到 `object`
 - **推荐 IDE**：Visual Studio 2026
 
 # 引用项目
@@ -175,11 +176,12 @@ ArgumentOutOfRangeException.ThrowIfNegative(subId);
 
 ## 线程安全模型
 
-所有公开接口均承诺线程安全，实现统一采用**不可变快照替换**：
+所有公开接口均承诺线程安全，但不同实现的内部机制不同：
 
-- **读路径无锁**：`volatile` 字段直接读取，零开销
-- **写路径加锁**：`Lock` 保护“构建新状态 + 原子替换”
-- **旧状态对读者始终可用**：读者要么拿到旧快照、要么拿到新快照，不会看到半成品
-- **枚举为快照语义**：`foreach` 看到的是进入循环那一刻的内容，不因并发修改抛异常
+- **序列化器**（`JsonConfigSerializer` / `YamlConfigSerializer`）：写路径加锁重建配置，读路径通过 `volatile` 引用读取当前结果；新增转换器不会影响正在进行的序列化
+- **配置仓储**（`ConfigRepository`）：查询路径无锁；`Add` / `Load` / `Save` / `Unload` 这些会修改缓存的操作由同一把锁串行化，因此并发加载、保存与卸载不会丢失更新
+- **`Id`**：不可变值类型，天然线程安全
+
+注意：`ConcurrentDictionary` 的枚举是弱一致快照——遍历期间不会抛异常，但可能反映部分修改；需要严格快照时应自行串行化调用。
 
 具体实现细节见各接口的 XML 注释

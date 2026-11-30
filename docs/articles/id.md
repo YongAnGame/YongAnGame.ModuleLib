@@ -20,7 +20,7 @@ var id = new Id("example_mod", "example", subId: 0);
 var id2 = new Id("example_mod.example");
 var id3 = new Id("example_mod.example:5");
 
-// 使用 IParsable
+// 使用 IParsable（仅 net8.0 及以上目标实现该接口；Parse/TryParse 方法本身所有目标可用）
 var id4 = Id.Parse("example_mod.example", null);
 Id.TryParse("example_mod.example", null, out var id5);
 ```

@@ -120,7 +120,7 @@ factory.ForFile("data.yml");    // → YamlConfigSerializer
 
 ## 异常约定
 
-所有序列化失败都包装为 `SerializationException`：
+序列化器会把**格式错误**与**文件 IO 失败**包装为 `SerializationException`：
 
 ```csharp
 try
@@ -129,16 +129,19 @@ try
 }
 catch (SerializationException ex)
 {
-    // 统一处理，不用分别 catch JsonException、YamlException
+    // 统一处理：JSON/YAML 格式错误、文件不存在、读写失败
     logger.LogError(ex, "配置加载失败");
 }
 ```
 
-异常消息包含文件路径和位置信息（如果底层库提供）。
+- `JsonException` / `YamlException` 会包装为 `SerializationException`，消息保留底层原因
+- `DeserializeFromFile` 在文件不存在时抛 `FileNotFoundException`；读取失败时抛 `SerializationException`
+- YAML 泛型重载的格式错误消息会附带行、列位置
+- `NotSupportedException` 等类型/运行时异常按原样抛出，不会被包装
 
 ## 线程安全
 
 - 所有成员可并发调用
 - 读路径无锁
-- 写路径（`AddTypeConverter`）加锁重建，原子替换
+- 写路径（`AddTypeConverter`）加锁重建后替换引用
 - 添加转换器后立即生效，正在进行的序列化不受影响

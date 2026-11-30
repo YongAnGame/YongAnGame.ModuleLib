@@ -7,12 +7,12 @@
 | 类型 | 线程模型 |
 |------|----------|
 | `IConfigSerializer`（JSON / YAML） | 不可变快照替换 |
-| `IConfigRepository`（`ConfigRepository`） | 并发字典 |
+| `IConfigRepository`（`ConfigRepository`） | 并发字典 + 写操作串行化 |
 | `Id` | 不可变值类型 |
 
 ## 一、不可变快照替换（序列化器）
 
-适用于 `IConfigSerializer` 的 `AddTypeConverter`，以及 `IStandardRepository`。
+适用于 `IConfigSerializer` 的 `AddTypeConverter`。
 
 | 路径 | 策略 |
 |------|------|
@@ -52,22 +52,23 @@ public object? Find(Type type)
 
 ## 二、并发字典（配置仓储）
 
-`ConfigRepository` 使用三个 `ConcurrentDictionary`：
+`ConfigRepository` 使用四个 `ConcurrentDictionary`：
 
 - 分组类型 → (itemId → 配置对象)
 - 分组类型 → (itemId → 文件路径)
 - 文件路径 → 文件哈希
+- 分组类型 → (配置类型, isRoot) 注册信息
 
 | 路径 | 策略 |
 |------|------|
 | 读 | 无锁 |
-| 写 | 原子操作（`TryAdd`、`TryRemove`、索引器赋值） |
+| 写 | 同一把 `object` 锁（Monitor）串行化 `Add` / `Load` / `Save` / `Unload` |
 
 并发加载同一项时只有一个线程成功（`TryAdd` 的返回值区分）；并发卸载同一项时也只有一个线程成功（`TryRemove`）。
 
-**枚举语义**：`ConcurrentDictionary` 的枚举是弱一致快照——遍历期间其他线程的增删**不会抛异常**，但可能反映部分修改。这不同于不可变快照，但满足“不会崩溃、不会读到半初始化状态”的承诺。
+**枚举语义**：`ConcurrentDictionary` 的枚举是弱一致快照——遍历期间其他线程的增删**不会抛异常**，但可能反映部分修改。这不同于不可变快照，但满足“不会崩溃、不会读到半初始化状态”的承诺。`GetAllId` / `GetAllConfigType` 返回的是属性访问那一刻的 `Keys` 集合。
 
-**卸载的并发假设**：`Unload` 内部判断“路径是否仍被其他分组引用”时，扫描 `_loadedPaths` 不是原子操作。极端并发卸载场景下可能残留或重复删除哈希。Mod 场景下卸载通常发生在 Mod 卸载或热重载的串行时机，这一假设可接受。若需严格并发安全，调用方应串行化 `Unload` 与 `Load`。
+**加载与卸载的交错**：单个 `Load` 在读取文件前捕获分组表，写入缓存前会在同一把锁内确认该表仍未被 `Unload` 替换。若期间分组被卸载，本次加载返回 `false`，不会把配置写进已被丢弃的旧表，因此不会出现“加载返回成功、查询却查不到”的丢失更新。查询方仍可能读到卸载前的旧表，这是快照语义。
 
 ## 三、不可变值类型（`Id`）
 
@@ -95,19 +96,20 @@ public object? Find(Type type)
 - 每次替换生成新快照，最终状态包含所有添加的转换器
 - 顺序不定，但结果正确
 
-多个线程同时 `Add` / `Load` 同一分组或项：
+多个线程同时 `Add` / `Load` / `Save` / `Unload`：
 
-- `ConcurrentDictionary` 的 `TryAdd` 保证只有一个成功
-- 其余返回 `false`，仓储状态一致
+- 写操作由同一把锁串行化，不会交错修改缓存
+- 同一项并发加载只有一个成功，其余返回 `false`
+- 加载与卸载竞争时，加载要么完整写入、要么返回 `false`，不会丢失更新
 
 ## 不保证的部分
 
 | 项 | 说明 |
 |----|------|
 | 跨项一致性 | `Sha256` 在并发加载或卸载期间不保证对应某一完整时刻 |
-| 枚举完整性 | `Load()` 遍历期间新增的分组可能不被本次加载 |
+| 枚举完整性 | `Load()` 遍历分组时不持锁；遍历期间新增的分组可能不被本次扫描，单个项的写入仍在锁内完成 |
 | 文件写入 | `SerializeToFile` 并发写同一路径内容取决于顺序 |
-| 并发卸载共享路径 | 多个线程同时卸载共享根路径的不同分组，哈希清理可能不精确 |
+| 并发卸载共享路径 | 写操作已串行化，哈希清理在锁内完成；读取方仍可能短暂看到旧表 |
 
 这些都写在各接口的 XML 注释中，调用方需按语义使用。
 
@@ -123,10 +125,10 @@ public object? Find(Type type)
 
 ## `Lock` 类型
 
-在 `net9.0` 及以上目标使用 `System.Threading.Lock`；低版本回退到 `object`：
+在 `net10.0` 及以上目标使用 `System.Threading.Lock`；低版本回退到 `object`：
 
 ```csharp
-#if NET9_0_OR_GREATER
+#if NET10_0_OR_GREATER
     private readonly Lock _writeLock = new();
 #else
     private readonly object _writeLock = new();
