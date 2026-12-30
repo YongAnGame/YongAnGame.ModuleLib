@@ -1,6 +1,6 @@
 # 快速入门
 
-本指南帮助你在 5 分钟内完成一次配置加载。
+下面以读取一个 `Character` 分组为例，走一遍从安装到加载的流程。
 
 ## 1. 安装
 
@@ -16,7 +16,7 @@ dotnet add package Microsoft.Extensions.Logging.Abstractions
 
 ## 2. 定义配置类型与分组接口
 
-**分组类型必须是接口**，仓储用接口名去掉首字母 `I` 作为子目录名。
+分组类型必须是接口，仓储会截掉接口名的首字母 `I`，用剩下的部分作为子目录名。
 
 ```csharp
 using YongAnGame.ModuleLib.Interfaces;
@@ -84,7 +84,7 @@ repo.Add(typeof(ICharacterConfig), (typeof(CharacterData), isRoot: false));
 repo.Load();
 ```
 
-如果宿主使用 Serilog 或 BepInEx，通过 `Serilog.Extensions.Logging` 等桥接包把 Serilog 的 `ILogger` 转成 `Microsoft.Extensions.Logging.ILogger` 后传入即可。**不要**直接把 `Serilog.ILogger` 传给仓储，两者不是同一个接口。
+如果宿主使用 Serilog 或 BepInEx，先通过 `Serilog.Extensions.Logging` 等桥接包把 `Serilog.ILogger` 转成 `Microsoft.Extensions.Logging.ILogger` 再传入。两个 `ILogger` 不是同一个接口，不能直接传。
 
 ## 5. 读取配置
 
@@ -148,7 +148,7 @@ serializer.AddTypeConverter(new GridCellConverter());
 
 ## 8. 使用多个格式
 
-`ConfigRepository` 的构造函数接收**单个** `IConfigSerializer`，一个仓储实例只处理该序列化器声明的扩展名。工厂的用法是：
+`ConfigRepository` 的构造函数只接收一个 `IConfigSerializer`，所以一个仓储实例只处理该序列化器声明的扩展名。工厂的用法是：
 
 ```csharp
 IConfigSerializerFactory factory = new ConfigSerializerFactory()
@@ -164,7 +164,7 @@ IConfigSerializer yamlSerializer = factory.ForFile("Character/chestnut.yaml");
 - 为每种格式各创建一个 `ConfigRepository` 实例，各自 `Add` 对应的分组
 - 未匹配当前 `serializer.Extensions` 的文件会被静默跳过
 
-## 下一步
+## 相关页面
 
 - [序列化器](serialization.md)：了解 `IConfigSerializer` 的完整能力
 - [配置仓储](repository.md)：深入了解加载、缓存、卸载、哈希机制

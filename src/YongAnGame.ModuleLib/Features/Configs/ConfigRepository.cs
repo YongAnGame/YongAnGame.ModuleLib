@@ -242,13 +242,7 @@ public partial class ConfigRepository(
                 return false;
             }
 
-            if (!_loadedConfigs.TryAdd(classType, new ConcurrentDictionary<string, object>()))
-            {
-                // 回滚第一步，避免注册表与缓存表出现半注册状态
-                _typeConfigs.TryRemove(classType, out _);
-                return false;
-            }
-
+            _loadedConfigs[classType] = new ConcurrentDictionary<string, object>();
             return true;
         }
     }
@@ -260,85 +254,88 @@ public partial class ConfigRepository(
         ArgumentNullException.ThrowIfNull(config);
         ValidateItemId(itemId);
 
-        // 序列化与磁盘写入也在锁内：避免并发 Unload 在“写文件→更新缓存”之间替换分组表，
-        // 也保证并发保存同一项时缓存与磁盘的最终状态一致
         lock (_sync)
         {
-            string className = classType.Name[1..];
-
-            if (!_typeConfigs.ContainsKey(classType))
-            {
-                LogSaveUnknownGroup(logger, itemId, className);
-                return false;
-            }
-
-            string directory = GetConfigDirectory(classType, isRoot);
-            if (!Directory.Exists(directory))
-            {
-                LogSaveDirectoryMissing(logger, itemId, className, directory);
-                return false;
-            }
-
-            string? extension = ResolveSaveExtension(classType, itemId, isRoot);
-            if (extension is null)
-            {
-                LogSaveExtensionMissing(logger, itemId, className);
-                return false;
-            }
-
-            string path = Path.Combine(directory, itemId + extension);
-
-            string content;
-            try
-            {
-                content = Serializer.Serialize(config);
-            }
-            catch (SerializationException ex)
-            {
-                LogSerializeFailed(logger, ex, itemId, className, path);
-                return false;
-            }
-
-            try
-            {
-                File.WriteAllText(path, content);
-            }
-            catch (IOException ex)
-            {
-                LogWriteFileFailed(logger, ex, itemId, className, path);
-                return false;
-            }
-
-            // 保存前记录旧路径，路径变化时用于清理不再被引用的哈希
-            string? oldPath = null;
-            if (_loadedPaths.TryGetValue(classType, out ConcurrentDictionary<string, string>? paths)
-                && paths.TryGetValue(itemId, out string? existing))
-            {
-                oldPath = existing;
-            }
-
-            // 同步缓存与路径记录
-            _loadedConfigs
-                .GetOrAdd(classType, static _ => new ConcurrentDictionary<string, object>())
-                [itemId] = config;
-            _loadedPaths
-                .GetOrAdd(classType, static _ => new ConcurrentDictionary<string, string>())
-                [itemId] = path;
-
-            // 更新哈希记录
-            _configSha256s[path] = content.Sha256Text();
-
-            // 路径发生变化且旧路径不再被任何已加载项引用时，移除旧哈希
-            if (oldPath is not null
-                && !string.Equals(oldPath, path, StringComparison.Ordinal)
-                && !IsPathReferenced(oldPath))
-            {
-                _configSha256s.TryRemove(oldPath, out _);
-            }
-
-            LogSaveCompleted(logger, itemId, className);
-            return true;
+            return SaveCore(classType, itemId, config, isRoot);
         }
+    }
+
+    private bool SaveCore(Type classType, string itemId, object config, bool isRoot)
+    {
+        // 序列化与磁盘写入也在锁内：避免并发 Unload 在“写文件→更新缓存”之间替换分组表，
+        // 也保证并发保存同一项时缓存与磁盘的最终状态一致
+        string className = classType.Name[1..];
+
+        if (!_typeConfigs.ContainsKey(classType))
+        {
+            LogSaveUnknownGroup(logger, itemId, className);
+            return false;
+        }
+
+        string directory = GetConfigDirectory(classType, isRoot);
+        if (!Directory.Exists(directory))
+        {
+            LogSaveDirectoryMissing(logger, itemId, className, directory);
+            return false;
+        }
+
+        string? extension = ResolveSaveExtension(classType, itemId, isRoot);
+        if (extension is null)
+        {
+            LogSaveExtensionMissing(logger, itemId, className);
+            return false;
+        }
+
+        string path = Path.Combine(directory, itemId + extension);
+
+        string content;
+        try
+        {
+            content = Serializer.Serialize(config);
+        }
+        catch (SerializationException ex)
+        {
+            LogSerializeFailed(logger, ex, itemId, className, path);
+            return false;
+        }
+
+        try
+        {
+            File.WriteAllText(path, content);
+        }
+        catch (IOException ex)
+        {
+            LogWriteFileFailed(logger, ex, itemId, className, path);
+            return false;
+        }
+
+        // 保存前记录旧路径，路径变化时用于清理不再被引用的哈希
+        string? oldPath = null;
+        if (_loadedPaths.TryGetValue(classType, out ConcurrentDictionary<string, string>? paths)
+            && paths.TryGetValue(itemId, out string? existing))
+        {
+            oldPath = existing;
+        }
+
+        // 同步缓存与路径记录
+        _loadedConfigs[classType][itemId] = config;
+        _loadedPaths
+            .GetOrAdd(classType, static _ => new ConcurrentDictionary<string, string>())
+            [itemId] = path;
+
+        // 更新哈希记录
+        _configSha256s[path] = content.Sha256Text();
+
+        // 路径发生变化且旧路径不再被任何已加载项引用时，移除旧哈希
+        if (oldPath is not null
+            && !string.Equals(oldPath, path, StringComparison.Ordinal)
+            && !IsPathReferenced(oldPath))
+        {
+            _configSha256s.TryRemove(oldPath, out _);
+        }
+
+        LogSaveCompleted(logger, itemId, className);
+        return true;
     }
 
     /// <inheritdoc/>
@@ -352,30 +349,35 @@ public partial class ConfigRepository(
 
         lock (_sync)
         {
-            string className = classType.Name[1..];
-
-            if (!_typeConfigs.TryGetValue(classType, out (Type configType, bool isRoot) info))
-            {
-                LogSaveUnknownGroup(logger, "(all)", className);
-                return 0;
-            }
-
-            if (!_loadedConfigs.TryGetValue(classType, out ConcurrentDictionary<string, object>? table))
-            {
-                return 0;
-            }
-
-            int count = 0;
-            foreach (KeyValuePair<string, object> pair in table)
-            {
-                if (Save(classType, pair.Key, pair.Value, info.isRoot))
-                {
-                    count++;
-                }
-            }
-
-            return count;
+            return SaveGroupCore(classType);
         }
+    }
+
+    private int SaveGroupCore(Type classType)
+    {
+        string className = classType.Name[1..];
+
+        if (!_typeConfigs.TryGetValue(classType, out (Type configType, bool isRoot) info))
+        {
+            LogSaveUnknownGroup(logger, "(all)", className);
+            return 0;
+        }
+
+        if (!_loadedConfigs.TryGetValue(classType, out ConcurrentDictionary<string, object>? table))
+        {
+            return 0;
+        }
+
+        int count = 0;
+        foreach (KeyValuePair<string, object> pair in table)
+        {
+            if (SaveCore(classType, pair.Key, pair.Value, info.isRoot))
+            {
+                count++;
+            }
+        }
+
+        return count;
     }
 
     /// <inheritdoc/>
@@ -390,7 +392,7 @@ public partial class ConfigRepository(
             int count = 0;
             foreach (Type classType in _typeConfigs.Keys)
             {
-                count += Save(classType);
+                count += SaveGroupCore(classType);
             }
 
             return count;

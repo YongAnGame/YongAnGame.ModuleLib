@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using YongAnGame.ModuleLib.Exceptions;
 using YongAnGame.ModuleLib.Features.Serializers;
 
@@ -65,7 +67,7 @@ public class JsonConfigSerializerTests
     }
 
     [TestMethod]
-    public void Deserialize_RuntimeType_ReturnsObject()
+    public void Deserialize_Generic_ReturnsObject()
     {
         JsonConfigSerializer serializer = new();
         string json = """{"name":"test","value":42}""";
@@ -76,6 +78,59 @@ public class JsonConfigSerializerTests
         var sample = result as Sample;
         Assert.IsNotNull(sample);
         Assert.AreEqual("test", sample.Name);
+    }
+
+    [TestMethod]
+    public void Deserialize_RuntimeType_ReturnsObject()
+    {
+        JsonConfigSerializer serializer = new();
+        string json = """{"name":"test","value":42}""";
+
+        object? result = serializer.Deserialize(json, typeof(Sample));
+
+        var sample = result as Sample;
+        Assert.IsNotNull(sample);
+        Assert.AreEqual("test", sample.Name);
+        Assert.AreEqual(42, sample.Value);
+    }
+
+    [TestMethod]
+    public void Deserialize_RuntimeType_NullType_ThrowsArgumentNullException()
+    {
+        JsonConfigSerializer serializer = new();
+
+        Assert.ThrowsExactly<ArgumentNullException>(
+            () => serializer.Deserialize("{}", null!));
+    }
+
+    [TestMethod]
+    public void Deserialize_RuntimeType_Whitespace_ReturnsNull()
+    {
+        JsonConfigSerializer serializer = new();
+
+        object? result = serializer.Deserialize("   ", typeof(Sample));
+
+        Assert.IsNull(result);
+    }
+
+    [TestMethod]
+    public void Deserialize_RuntimeType_InvalidJson_ThrowsSerializationException()
+    {
+        JsonConfigSerializer serializer = new();
+
+        Assert.ThrowsExactly<SerializationException>(
+            () => serializer.Deserialize("{ invalid json", typeof(Sample)));
+    }
+
+    [TestMethod]
+    public void Serialize_CircularReference_ThrowsSerializationException()
+    {
+        JsonConfigSerializer serializer = new();
+        CycleNode node = new();
+        node.Next = node;
+
+        Assert.ThrowsExactly<SerializationException>(
+            () => serializer.Serialize(node));
     }
 
     // ──────────────────────────────────────────────
@@ -113,6 +168,73 @@ public class JsonConfigSerializerTests
         }
     }
 
+    [TestMethod]
+    public void DeserializeFromFile_InvalidContent_IncludesFilePath()
+    {
+        JsonConfigSerializer serializer = new();
+        string tempDir = Path.Combine(Path.GetTempPath(), "ModuleLibTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string filePath = Path.Combine(tempDir, "bad.json");
+        File.WriteAllText(filePath, "{ invalid");
+
+        try
+        {
+            SerializationException exception = Assert.ThrowsExactly<SerializationException>(
+                () => serializer.DeserializeFromFile<Sample>(filePath));
+
+            Assert.IsTrue(exception.Message.IndexOf(filePath, StringComparison.Ordinal) >= 0);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void DeserializeFromFile_ReadFailed_ThrowsSerializationException()
+    {
+        JsonConfigSerializer serializer = new();
+        string tempDir = Path.Combine(Path.GetTempPath(), "ModuleLibTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string filePath = Path.Combine(tempDir, "locked.json");
+        File.WriteAllText(filePath, """{"name":"test"}""");
+
+        try
+        {
+            using (FileStream lockStream = new(
+                filePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.ThrowsExactly<SerializationException>(
+                    () => serializer.DeserializeFromFile<Sample>(filePath));
+            }
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void SerializeToFile_WriteFailed_ThrowsSerializationException()
+    {
+        JsonConfigSerializer serializer = new();
+        string tempDir = Path.Combine(Path.GetTempPath(), "ModuleLibTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string blocker = Path.Combine(tempDir, "blocker");
+        File.WriteAllText(blocker, "");
+        string filePath = Path.Combine(blocker, "config.json");
+
+        try
+        {
+            Assert.ThrowsExactly<SerializationException>(
+                () => serializer.SerializeToFile(new Sample { Name = "test" }, filePath));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     // ──────────────────────────────────────────────
     // 并发
     // ──────────────────────────────────────────────
@@ -141,24 +263,40 @@ public class JsonConfigSerializerTests
         Assert.AreEqual("HELLO", result!.Text);
     }
 
+    [TestMethod]
+    [DataRow(null, DisplayName = "null")]
+    [DataRow("not a converter", DisplayName = "类型不匹配")]
+    public void AddTypeConverter_InvalidType_ThrowsSerializationException(object? converter)
+    {
+        JsonConfigSerializer serializer = new();
+
+        Assert.ThrowsExactly<SerializationException>(
+            () => serializer.AddTypeConverter(converter!));
+    }
+
+    private sealed class CycleNode
+    {
+        public CycleNode? Next { get; set; }
+    }
+
     private sealed class WithString
     {
         public string Text { get; set; } = "";
     }
 
     private sealed class UpperCaseStringConverter
-        : System.Text.Json.Serialization.JsonConverter<string>
+        : JsonConverter<string>
     {
         public override string Read(
-            ref System.Text.Json.Utf8JsonReader reader,
+            ref Utf8JsonReader reader,
             Type typeToConvert,
-            System.Text.Json.JsonSerializerOptions options)
+            JsonSerializerOptions options)
             => reader.GetString()!.ToUpperInvariant();
 
         public override void Write(
-            System.Text.Json.Utf8JsonWriter writer,
+            Utf8JsonWriter writer,
             string value,
-            System.Text.Json.JsonSerializerOptions options)
+            JsonSerializerOptions options)
             => writer.WriteStringValue(value);
     }
 }

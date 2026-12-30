@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
-		<TargetFrameworks>netstandard2.0;netstandard2.1;net48;net8.0;net10.0</TargetFrameworks>
+		<TargetFrameworks>netstandard2.0;net48;net8.0;net10.0;net11.0</TargetFrameworks>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<AnalysisLevel>latest-Recommended</AnalysisLevel>
 		<EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
@@ -23,36 +23,23 @@
 	<!-- 全目标框架通用依赖                               -->
 	<!-- ────────────────────────────────────────────── -->
 	<ItemGroup>
-		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
-		<PackageReference Include="Microsoft.SourceLink.GitHub" Version="10.0.404">
+		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
+		<PackageReference Include="Microsoft.SourceLink.GitHub" Version="11.0.101">
 		  <PrivateAssets>all</PrivateAssets>
 		  <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
 		</PackageReference>
-		<PackageReference Include="YamlDotNet" Version="18.1.0" />
+		<PackageReference Include="YamlDotNet" Version="18.1.2" />
 	</ItemGroup>
 
-	<!-- ────────────────────────────────────────────── -->
-	<!-- netstandard2.0 + net48：缺失大量 BCL API        -->
-	<!-- ────────────────────────────────────────────── -->
+	<!-- ─────────────────────────────────────── -->
+	<!-- netstandard2.0 + net48：缺失大量 BCL API -->
+	<!-- ─────────────────────────────────────── -->
 	<ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0' Or '$(TargetFramework)' == 'net48'">
 		<PackageReference Include="Microsoft.Bcl.HashCode" Version="6.0.0" />
-		<PackageReference Include="System.Text.Json" Version="10.0.15" />
-		<PackageReference Include="Polyfill" Version="12.0.0">
-			<PrivateAssets>all</PrivateAssets>
-			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
-		</PackageReference>
+        <PackageReference Include="System.Text.Json" Version="11.0.1" />
+        <PackageReference Include="Polyfill" Version="12.2.0">
+            <PrivateAssets>all</PrivateAssets>
+            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+        </PackageReference>
 	</ItemGroup>
-
-	<!-- ────────────────────────────────────────────── -->
-	<!-- netstandard2.1：有 Range/Index/HashCode，       -->
-	<!-- 但缺 IParsable、ThrowIfXxx、CallerArgumentExpr  -->
-	<!-- ────────────────────────────────────────────── -->
-	<ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.1'">
-		<PackageReference Include="System.Text.Json" Version="10.0.15" />
-		<PackageReference Include="Polyfill" Version="12.0.0">
-			<PrivateAssets>all</PrivateAssets>
-			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
-		</PackageReference>
-	</ItemGroup>
-
 </Project>

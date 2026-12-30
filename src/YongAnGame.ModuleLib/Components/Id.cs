@@ -129,7 +129,7 @@ public readonly struct Id
         subId = 0;
 
         int dot = s.IndexOf(Separator, StringComparison.Ordinal);
-        if (dot <= 0 || dot >= s.Length - 1)
+        if (dot <= 0)
         {
             return false;
         }
@@ -153,11 +153,6 @@ public readonly struct Id
         }
         else
         {
-            if (colon == 0 || colon == right.Length - 1)
-            {
-                return false;
-            }
-
             itemPart = right[..colon];
             subIdPart = right[(colon + 1)..];
         }
@@ -168,11 +163,6 @@ public readonly struct Id
         }
 
         if (!int.TryParse(subIdPart, NumberStyles.None, CultureInfo.InvariantCulture, out int parsed))
-        {
-            return false;
-        }
-
-        if (parsed < 0)
         {
             return false;
         }

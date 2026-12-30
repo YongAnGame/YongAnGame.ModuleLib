@@ -11,6 +11,7 @@ namespace System;
 /// 各方法按引入版本分别用条件编译控制，高版本走 BCL 内置实现。
 /// 命名空间为 <c>System</c>，调用方无需额外 using。
 /// </remarks>
+[ExcludeFromCodeCoverage]
 internal static class ExceptionThrowExtensions
 {
 #if !NET6_0_OR_GREATER

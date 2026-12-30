@@ -50,6 +50,18 @@ public class ConfigSerializerFactoryTests
     }
 
     [TestMethod]
+    public void ForFile_AfterWithJson_UsesNewInstance()
+    {
+        ConfigSerializerFactory factory = new();
+        IConfigSerializer fallback = factory.ForFile("config.json");
+
+        IConfigSerializerFactory result = factory.WithJson();
+
+        Assert.AreSame(factory, result);
+        Assert.AreNotSame(fallback, factory.ForFile("config.json"));
+    }
+
+    [TestMethod]
     public void ForFile_CaseInsensitive_ReturnsYaml()
     {
         IConfigSerializerFactory factory = new ConfigSerializerFactory()

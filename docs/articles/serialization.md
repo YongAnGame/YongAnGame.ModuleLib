@@ -1,6 +1,6 @@
 # 序列化器
 
-`IConfigSerializer` 是读写配置的统一入口，屏蔽底层 JSON / YAML 库的差异。
+`IConfigSerializer` 是读写配置的统一入口，目前有 JSON 和 YAML 两个实现。
 
 ## 支持的格式
 
@@ -9,7 +9,7 @@
 | JSON | `JsonConfigSerializer` | `.json` |
 | YAML | `YamlConfigSerializer` | `.yaml`、`.yml` |
 
-两者都实现 `IConfigSerializer`，调用方通过接口使用，不感知具体实现。
+两者都实现 `IConfigSerializer`，调用方通过接口使用，不需要引用具体实现类型。
 
 ## 基本用法
 
@@ -110,17 +110,15 @@ factory.ForFile("data.yml");    // → YamlConfigSerializer
 
 ### 工厂与仓储的关系
 
-`ConfigRepository` 的构造函数接收**单个** `IConfigSerializer`，而不是 `IConfigSerializerFactory`。也就是说：
+`ConfigRepository` 的构造函数只接收一个 `IConfigSerializer`，不接收工厂：
 
 - 工厂用于调用方按需获取序列化器实例
 - 一个仓储实例只处理一个序列化器声明的扩展名
 - 希望同一 MOD 支持多种格式时，为每种格式创建独立仓储实例
 
-如果后续版本让仓储直接接收工厂，会在本节更新说明。
-
 ## 异常约定
 
-序列化器会把**格式错误**与**文件 IO 失败**包装为 `SerializationException`：
+序列化器把格式错误和文件 IO 失败包装为 `SerializationException`：
 
 ```csharp
 try
@@ -141,7 +139,6 @@ catch (SerializationException ex)
 
 ## 线程安全
 
-- 所有成员可并发调用
-- 读路径无锁
-- 写路径（`AddTypeConverter`）加锁重建后替换引用
-- 添加转换器后立即生效，正在进行的序列化不受影响
+- 读操作可以并发调用，路径不加锁
+- `AddTypeConverter` 在锁内重建配置，再替换 volatile 引用
+- 添加转换器后，后续调用使用新配置；已经在执行的调用继续使用旧配置

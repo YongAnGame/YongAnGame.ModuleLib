@@ -95,6 +95,23 @@ public class IdTests
             () => new Id((string)null!));
     }
 
+    [TestMethod]
+    public void Parse_IParsable_ReturnsExpected()
+    {
+        Id id = Id.Parse("mod_a.sword:2", null);
+
+        Assert.AreEqual("mod_a", id.ModId);
+        Assert.AreEqual("sword", id.ItemId);
+        Assert.AreEqual(2, id.SubId);
+    }
+
+    [TestMethod]
+    public void Parse_IParsable_Invalid_ThrowsFormatException()
+    {
+        Assert.ThrowsExactly<FormatException>(
+            () => Id.Parse("invalid", null));
+    }
+
     // ──────────────────────────────────────────────
     // TryParse 不抛异常
     // ──────────────────────────────────────────────
@@ -180,12 +197,58 @@ public class IdTests
     }
 
     [TestMethod]
+    public void SameItemAndSubId_DifferentSubId_ReturnsFalse()
+    {
+        var a = new Id("mod_a", "sword", 1);
+        var b = new Id("mod_a", "sword", 2);
+
+        Assert.IsFalse(a.SameItemAndSubId(b));
+    }
+
+    [TestMethod]
+    public void SameModAndItem_SubIdIgnored_ReturnsTrue()
+    {
+        var a = new Id("mod_a", "sword", 1);
+        var b = new Id("mod_a", "sword", 2);
+
+        Assert.IsTrue(a.SameModAndItem(b));
+    }
+
+    [TestMethod]
+    public void SameModAndItem_DifferentItem_ReturnsFalse()
+    {
+        var a = new Id("mod_a", "sword");
+        var b = new Id("mod_a", "shield");
+
+        Assert.IsFalse(a.SameModAndItem(b));
+    }
+
+    [TestMethod]
     public void SameAll_DifferentMod_ReturnsFalse()
     {
         var a = new Id("mod_a", "sword");
         var b = new Id("mod_b", "sword");
 
         Assert.IsFalse(a.SameAll(b));
+    }
+
+    [TestMethod]
+    public void Equals_Object_SameValues_ReturnsTrue()
+    {
+        var id = new Id("mod_a", "sword");
+        object boxed = new Id("mod_a", "sword");
+
+        Assert.IsTrue(id.Equals(boxed));
+    }
+
+    [TestMethod]
+    public void Equals_Object_DifferentValueOrType_ReturnsFalse()
+    {
+        var id = new Id("mod_a", "sword");
+
+        Assert.IsFalse(id.Equals(new Id("mod_b", "sword")));
+        Assert.IsFalse(id.Equals("mod_a.sword"));
+        Assert.IsFalse(id.Equals(null));
     }
 
     // ──────────────────────────────────────────────

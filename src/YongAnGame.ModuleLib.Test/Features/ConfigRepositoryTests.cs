@@ -70,6 +70,62 @@ public class ConfigRepositoryTests
             => inner.SerializeToFile(value, filePath);
     }
 
+    /// <summary>
+    /// 反序列化始终返回 null 的序列化器，用于验证 Load 对空结果的处理
+    /// </summary>
+    private sealed class NullDeserializerSerializer : IConfigSerializer
+    {
+        public IReadOnlyList<string> Extensions { get; } = [".json"];
+
+        public void AddTypeConverter(object converter)
+        {
+        }
+
+        public T? Deserialize<T>(string text) where T : class => null;
+
+        public object? Deserialize(string text, Type type) => null;
+
+        public string Serialize<T>(T value) where T : class => "{}";
+
+        public T? DeserializeFromFile<T>(string filePath) where T : class => null;
+
+        public void SerializeToFile<T>(T value, string filePath) where T : class
+        {
+        }
+    }
+
+    /// <summary>
+    /// 未声明任何扩展名的序列化器，用于验证 Save 缺少扩展名时的处理
+    /// </summary>
+    private sealed class NoExtensionSerializer : IConfigSerializer
+    {
+        public IReadOnlyList<string> Extensions { get; } = [];
+
+        public void AddTypeConverter(object converter)
+        {
+        }
+
+        public T? Deserialize<T>(string text) where T : class
+            => throw new NotSupportedException();
+
+        public object? Deserialize(string text, Type type)
+            => throw new NotSupportedException();
+
+        public string Serialize<T>(T value) where T : class
+            => throw new NotSupportedException();
+
+        public T? DeserializeFromFile<T>(string filePath) where T : class
+            => throw new NotSupportedException();
+
+        public void SerializeToFile<T>(T value, string filePath) where T : class
+            => throw new NotSupportedException();
+    }
+
+    private sealed class CycleNode
+    {
+        public CycleNode? Next { get; set; }
+    }
+
     // ──────────────────────────────────────────────
     // 测试基础设施
     // ──────────────────────────────────────────────
@@ -110,6 +166,11 @@ public class ConfigRepositoryTests
     private ConfigRepository CreateRepo()
         => new(s_logger, _options, _serializer, _modId);
 
+    private string GroupDir(Type classType, bool isRoot = false)
+        => isRoot
+            ? Path.Combine(_tempRoot, _modId)
+            : Path.Combine(_tempRoot, _modId, classType.Name[1..]);
+
     /// <summary>
     /// 在 MOD 目录下创建配置文件
     /// </summary>
@@ -120,9 +181,7 @@ public class ConfigRepositoryTests
         bool isRoot = false,
         string extension = ".json")
     {
-        string dir = isRoot
-            ? Path.Combine(_tempRoot, _modId)
-            : Path.Combine(_tempRoot, _modId, classType.Name[1..]);
+        string dir = GroupDir(classType, isRoot);
         Directory.CreateDirectory(dir);
 
         string path = Path.Combine(dir, itemId + extension);
@@ -234,6 +293,39 @@ public class ConfigRepositoryTests
     }
 
     [TestMethod]
+    public void Load_SingleItem_ReadFileFailed_ReturnsFalse()
+    {
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+        WriteConfig(typeof(CharacterConfig), "char_001",
+            """{"stringId":"char_001"}""");
+        string filePath = Path.Combine(
+            GroupDir(typeof(CharacterConfig)), "char_001.json");
+
+        using (FileStream lockStream = new(
+            filePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            bool result = repo.Load<CharacterConfig, CharacterData>("char_001");
+
+            Assert.IsFalse(result);
+        }
+    }
+
+    [TestMethod]
+    public void Load_SingleItem_DeserializerReturnsNull_ReturnsFalse()
+    {
+        _serializer = new NullDeserializerSerializer();
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+        WriteConfig(typeof(CharacterConfig), "char_001",
+            """{"stringId":"char_001"}""");
+
+        bool result = repo.Load<CharacterConfig, CharacterData>("char_001");
+
+        Assert.IsFalse(result);
+    }
+
+    [TestMethod]
     public void Load_SingleItem_Duplicate_SecondReturnsFalse()
     {
         ConfigRepository repo = CreateRepo();
@@ -277,6 +369,18 @@ public class ConfigRepositoryTests
     }
 
     [TestMethod]
+    [DataRow(".", DisplayName = "当前目录")]
+    [DataRow("..", DisplayName = "上级目录")]
+    public void Load_ItemIdIsDot_ThrowsArgumentException(string itemId)
+    {
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+
+        Assert.ThrowsExactly<ArgumentException>(
+            () => repo.Load<CharacterConfig, CharacterData>(itemId));
+    }
+
+    [TestMethod]
     public void Save_ItemIdWithPathSeparator_Throws()
     {
         ConfigRepository repo = CreateRepo();
@@ -304,6 +408,275 @@ public class ConfigRepositoryTests
             () => new ConfigRepository(s_logger, _options, _serializer, "../escape"));
     }
 
+    [TestMethod]
+    [DataRow(".", DisplayName = "当前目录")]
+    [DataRow("..", DisplayName = "上级目录")]
+    public void Constructor_ModIdIsDot_ThrowsArgumentException(string modId)
+    {
+        Assert.ThrowsExactly<ArgumentException>(
+            () => new ConfigRepository(s_logger, _options, _serializer, modId));
+    }
+
+    // ══════════════════════════════════════════════
+    // Save
+    // ══════════════════════════════════════════════
+
+    [TestMethod]
+    public void Save_SingleItem_WritesFileAndCaches()
+    {
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+        Directory.CreateDirectory(GroupDir(typeof(CharacterConfig)));
+        var data = new CharacterData
+        {
+            StringId = "char_001",
+            Name = "Miku",
+            Health = 100,
+        };
+
+        bool result = repo.Save<CharacterConfig, CharacterData>("char_001", data);
+
+        Assert.IsTrue(result);
+        string filePath = Path.Combine(
+            GroupDir(typeof(CharacterConfig)), "char_001.json");
+        Assert.IsTrue(File.Exists(filePath));
+        string content = File.ReadAllText(filePath);
+        Assert.IsTrue(
+            content.IndexOf("\"name\": \"Miku\"", StringComparison.Ordinal) >= 0);
+        Assert.IsTrue(
+            repo.TryGetValue<CharacterConfig, CharacterData>(
+                "char_001", out CharacterData? cached));
+        Assert.AreSame(data, cached);
+    }
+
+    [TestMethod]
+    public void Save_OverwritesFileAndUpdatesSha256()
+    {
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+        Directory.CreateDirectory(GroupDir(typeof(CharacterConfig)));
+        string shaBefore = repo.Sha256;
+
+        bool first = repo.Save<CharacterConfig, CharacterData>(
+            "char_001", new CharacterData { StringId = "char_001", Name = "Miku" });
+        string shaFirst = repo.Sha256;
+        bool second = repo.Save<CharacterConfig, CharacterData>(
+            "char_001", new CharacterData { StringId = "char_001", Name = "Rin" });
+        string shaSecond = repo.Sha256;
+
+        Assert.IsTrue(first);
+        Assert.IsTrue(second);
+        Assert.AreNotEqual(shaBefore, shaFirst);
+        Assert.AreNotEqual(shaFirst, shaSecond);
+        string content = File.ReadAllText(
+            Path.Combine(GroupDir(typeof(CharacterConfig)), "char_001.json"));
+        Assert.IsTrue(
+            content.IndexOf("\"name\": \"Rin\"", StringComparison.Ordinal) >= 0);
+        Assert.IsTrue(
+            repo.TryGetValue<CharacterConfig, CharacterData>(
+                "char_001", out CharacterData? cached));
+        Assert.AreEqual("Rin", cached!.Name);
+    }
+
+    [TestMethod]
+    public void Save_UnregisteredGroup_ReturnsFalse()
+    {
+        ConfigRepository repo = CreateRepo();
+
+        bool result = repo.Save(
+            typeof(CharacterConfig), "char_001", new CharacterData());
+
+        Assert.IsFalse(result);
+    }
+
+    [TestMethod]
+    public void Save_MissingDirectory_ReturnsFalse()
+    {
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+        string dir = GroupDir(typeof(CharacterConfig));
+
+        bool result = repo.Save(
+            typeof(CharacterConfig), "char_001", new CharacterData());
+
+        Assert.IsFalse(result);
+        Assert.IsFalse(Directory.Exists(dir));
+    }
+
+    [TestMethod]
+    public void Save_SerializeFailed_ReturnsFalse()
+    {
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+        Directory.CreateDirectory(GroupDir(typeof(CharacterConfig)));
+        CycleNode node = new();
+        node.Next = node;
+
+        bool result = repo.Save(typeof(CharacterConfig), "char_001", node);
+
+        Assert.IsFalse(result);
+        Assert.IsFalse(repo.TryGetValue<CharacterConfig, CharacterData>(
+            "char_001", out _));
+        Assert.IsFalse(File.Exists(
+            Path.Combine(GroupDir(typeof(CharacterConfig)), "char_001.json")));
+    }
+
+    [TestMethod]
+    public void Save_WriteFailed_ReturnsFalse()
+    {
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+        Directory.CreateDirectory(GroupDir(typeof(CharacterConfig)));
+        string itemId = new('a', 300);
+
+        bool result = repo.Save(
+            typeof(CharacterConfig), itemId, new CharacterData());
+
+        Assert.IsFalse(result);
+    }
+
+    [TestMethod]
+    public void Save_UsesLoadedFileExtension()
+    {
+        _serializer = new YamlConfigSerializer();
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+        WriteConfig(typeof(CharacterConfig), "char_001",
+            "stringId: char_001\nname: Miku", extension: ".yaml");
+        Assert.IsTrue(repo.Load<CharacterConfig, CharacterData>("char_001"));
+
+        bool result = repo.Save<CharacterConfig, CharacterData>(
+            "char_001", new CharacterData { StringId = "char_001", Name = "Rin" });
+
+        string dir = GroupDir(typeof(CharacterConfig));
+        Assert.IsTrue(result);
+        Assert.IsTrue(File.Exists(Path.Combine(dir, "char_001.yaml")));
+        Assert.IsFalse(File.Exists(Path.Combine(dir, "char_001.json")));
+    }
+
+    [TestMethod]
+    public void Save_UsesExistingFileExtension()
+    {
+        _serializer = new YamlConfigSerializer();
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+        WriteConfig(typeof(CharacterConfig), "char_001",
+            "stringId: char_001", extension: ".yml");
+
+        bool result = repo.Save<CharacterConfig, CharacterData>(
+            "char_001", new CharacterData { StringId = "char_001" });
+
+        string dir = GroupDir(typeof(CharacterConfig));
+        Assert.IsTrue(result);
+        Assert.IsTrue(File.Exists(Path.Combine(dir, "char_001.yml")));
+        Assert.IsFalse(File.Exists(Path.Combine(dir, "char_001.yaml")));
+    }
+
+    [TestMethod]
+    public void Save_NoExtensions_ReturnsFalse()
+    {
+        _serializer = new NoExtensionSerializer();
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+        Directory.CreateDirectory(GroupDir(typeof(CharacterConfig)));
+
+        bool result = repo.Save(
+            typeof(CharacterConfig), "char_001", new CharacterData());
+
+        Assert.IsFalse(result);
+    }
+
+    [TestMethod]
+    public void Save_IsRootTrue_WritesInModRoot()
+    {
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), true));
+
+        bool result = repo.Save<CharacterConfig, CharacterData>(
+            "global_config", new CharacterData { StringId = "global_config" },
+            isRoot: true);
+
+        Assert.IsTrue(result);
+        Assert.IsTrue(File.Exists(
+            Path.Combine(_tempRoot, _modId, "global_config.json")));
+    }
+
+    [TestMethod]
+    [DataRow(".", DisplayName = "当前目录")]
+    [DataRow("..", DisplayName = "上级目录")]
+    public void Save_ItemIdIsDot_ThrowsArgumentException(string itemId)
+    {
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+
+        Assert.ThrowsExactly<ArgumentException>(
+            () => repo.Save<CharacterConfig, CharacterData>(
+                itemId, new CharacterData()));
+    }
+
+    [TestMethod]
+    public void Save_Group_SavesLoadedItems()
+    {
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+        Directory.CreateDirectory(GroupDir(typeof(CharacterConfig)));
+        WriteConfig(typeof(CharacterConfig), "char_001",
+            """{"stringId":"char_001","name":"Miku"}""");
+        WriteConfig(typeof(CharacterConfig), "char_002",
+            """{"stringId":"char_002","name":"Rin"}""");
+        repo.Load();
+        string dir = GroupDir(typeof(CharacterConfig));
+        string firstPath = Path.Combine(dir, "char_001.json");
+        string secondPath = Path.Combine(dir, "char_002.json");
+        File.Delete(firstPath);
+        File.Delete(secondPath);
+
+        int count = repo.Save<CharacterConfig>();
+
+        Assert.AreEqual(2, count);
+        Assert.IsTrue(File.Exists(firstPath));
+        Assert.IsTrue(File.Exists(secondPath));
+    }
+
+    [TestMethod]
+    public void Save_Group_Unregistered_ReturnsZero()
+    {
+        ConfigRepository repo = CreateRepo();
+
+        int count = repo.Save<CharacterConfig>();
+
+        Assert.AreEqual(0, count);
+    }
+
+    [TestMethod]
+    public void Save_Group_NoItems_ReturnsZero()
+    {
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+
+        int count = repo.Save<CharacterConfig>();
+
+        Assert.AreEqual(0, count);
+    }
+
+    [TestMethod]
+    public void Save_All_ReturnsTotalCount()
+    {
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+        repo.Add(typeof(WeaponConfig), (typeof(WeaponData), false));
+        Directory.CreateDirectory(GroupDir(typeof(CharacterConfig)));
+        Directory.CreateDirectory(GroupDir(typeof(WeaponConfig)));
+        Assert.IsTrue(repo.Save<CharacterConfig, CharacterData>(
+            "char_001", new CharacterData { StringId = "char_001", Name = "Miku" }));
+        Assert.IsTrue(repo.Save<WeaponConfig, WeaponData>(
+            "sword_01", new WeaponData { StringId = "sword_01", Damage = 50 }));
+
+        int count = repo.Save();
+
+        Assert.AreEqual(2, count);
+    }
+
     // ══════════════════════════════════════════════
     // Load（全量扫描）
     // ══════════════════════════════════════════════
@@ -327,6 +700,38 @@ public class ConfigRepositoryTests
         Assert.IsTrue(repo.TryGetValue<CharacterConfig, CharacterData>("char_001", out _));
         Assert.IsTrue(repo.TryGetValue<CharacterConfig, CharacterData>("char_002", out _));
         Assert.IsTrue(repo.TryGetValue<WeaponConfig, WeaponData>("sword_01", out _));
+    }
+
+    [TestMethod]
+    public void LoadAll_IsRootTrue_ScansModRoot()
+    {
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), true));
+        WriteConfig(typeof(CharacterConfig), "global_config",
+            """{"stringId":"global_config","name":"global"}""", isRoot: true);
+
+        int count = repo.Load();
+
+        Assert.AreEqual(1, count);
+        Assert.IsTrue(repo.TryGetValue<CharacterConfig, CharacterData>(
+            "global_config", out _));
+    }
+
+    [TestMethod]
+    public void LoadAll_SkipsInvalidFileName()
+    {
+        ConfigRepository repo = CreateRepo();
+        repo.Add(typeof(CharacterConfig), (typeof(CharacterData), false));
+        WriteConfig(typeof(CharacterConfig), " ", "{}");
+        WriteConfig(typeof(CharacterConfig), "char_001",
+            """{"stringId":"char_001","name":"Miku"}""");
+
+        int count = repo.Load();
+
+        Assert.AreEqual(1, count);
+        Assert.IsFalse(repo.TryGetValue<CharacterConfig, CharacterData>(" ", out _));
+        Assert.IsTrue(repo.TryGetValue<CharacterConfig, CharacterData>(
+            "char_001", out _));
     }
 
     [TestMethod]

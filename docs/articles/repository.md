@@ -1,16 +1,16 @@
 # 配置仓储
 
-`IConfigRepository` 负责从 MOD 目录加载配置、按类型分组缓存、计算哈希、按需卸载。
+`IConfigRepository` 从 MOD 目录加载配置，按分组类型缓存，维护文件哈希，也可以按需卸载。
 
 ## 核心概念
 
-- **分组**：按配置类型分组，**分组类型必须是接口**，如 `ICharacterConfig` 对应 `Character/` 目录
-- **项**：分组内的单个配置文件，用 `itemId` 标识。`itemId` 是文件名去掉扩展名，不能包含 `/`、`\`、`:` 等路径分隔符，也不能是 `.` 或 `..`；`modId` 同理
-- **键**：`(分组类型, itemId)` 唯一确定一份配置
+- 分组：按配置类型分组。分组类型必须是接口，例如 `ICharacterConfig` 对应 `Character/` 目录
+- 项：分组内的单个配置文件，用 `itemId` 标识。`itemId` 是文件名去掉扩展名，不能包含 `/`、`\`、`:` 等路径分隔符，也不能是 `.` 或 `..`；`modId` 同理
+- 键：`(分组类型, itemId)` 唯一确定一份配置
 
-### ⚠️ 分组类型必须是接口
+### 分组类型必须是接口
 
-仓储用 `classType.Name[1..]` 推导子目录名，即**接口名去掉首字母 `I`**。例如：
+仓储用 `classType.Name[1..]` 推导子目录名，也就是直接截掉类型名的第一个字符。例如：
 
 | 分组接口 | 目录名 |
 |---------|--------|
@@ -18,7 +18,7 @@
 | `IWeaponConfig` | `Weapon` |
 | `IGlobalConfig` | `Global` |
 
-传入具体类（如 `CharacterConfig`）会得到 `haracterConfig` 这样的错误目录名，导致加载静默失败。这是库的既定约定，调用方必须遵守。
+仓储不会检查传入的类型是不是接口。传具体类（比如 `CharacterConfig`）时目录名会变成 `haracterConfig`，结果就是加载不到配置，也不会报错。
 
 ## 注册与加载
 
@@ -30,7 +30,7 @@ repo.Add(typeof(ICharacterConfig), (typeof(CharacterData), isRoot: false));
 repo.Load();
 ```
 
-`Add` 只声明分组的存在和读取方式，**不触发加载**。`Load` 才会扫描目录。
+`Add` 只登记分组和读取方式，不会扫描目录；`Load` 才读取文件。
 
 ## 目录约定
 
@@ -44,16 +44,16 @@ Mods/
         └── 83079.json
 ```
 
-`isRoot: true` 时从 `Mods/{modId}/` 根目录直接查找，不进入子目录。
+`isRoot: true` 时从 `Mods/{modId}/` 根目录查找，不进入子目录。
 
 ## 序列化器限制
 
-`ConfigRepository` 的构造函数接收**单个** `IConfigSerializer`，仓储只处理该序列化器声明的扩展名。如果 MOD 同时有 `.json` 和 `.yaml` 配置：
+`ConfigRepository` 的构造函数只接收一个 `IConfigSerializer`，仓储只处理该序列化器声明的扩展名。如果 MOD 同时有 `.json` 和 `.yaml` 配置：
 
-- 当前版本建议为每种格式创建独立仓储实例（各自 `Add` 对应分组）
+- 为每种格式各创建一个仓储实例，各自 `Add` 对应的分组
 - 未匹配 `Serializer.Extensions` 的文件会被静默跳过
 
-`IConfigSerializerFactory` 的作用是为**调用方**按扩展名选择序列化器，它不直接接入仓储。工厂与仓储的组合留待后续版本。
+`IConfigSerializerFactory` 只是给调用方按扩展名选择序列化器的，仓储不会主动用它。
 
 ## 查询
 
@@ -82,7 +82,7 @@ foreach (Type t in repo.GetAllConfigType())
 
 ## 卸载
 
-用于热重载、Mod 卸载、资源释放等场景。**卸载只影响内存缓存，不删除磁盘文件。**
+用于热重载、Mod 卸载、资源释放等场景。卸载只清理内存缓存，不删除磁盘文件。
 
 ```csharp
 // 卸载单个项
@@ -95,7 +95,7 @@ repo.Unload(typeof(ICharacterConfig));
 repo.Unload();
 ```
 
-`Unload` 系列方法的语义：
+`Unload` 系列方法的返回值：
 
 | 方法 | 返回值 | 说明 |
 |------|--------|------|
@@ -105,13 +105,13 @@ repo.Unload();
 | `Unload<T>()` | 同上 | 泛型版本 |
 | `Unload()` | 成功卸载的配置项总数 | 移除所有分组的全部项 |
 
-**哈希清理**：卸载项对应的文件路径若不再被其他分组引用，其哈希从 `Sha256` 中一并移除。`isRoot: true` 下不同分组可能共享同一文件，此时哈希保留到最后一个引用被卸载。
+卸载某一项时，如果对应的文件路径已经不再被其他分组引用，它的哈希也会从 `Sha256` 中移除。`isRoot: true` 时不同分组可能共用同一个文件，这种情况下哈希会保留到最后一个引用被卸载。
 
-**分组注册保留**：`Unload(Type)` 和 `Unload()` 只清空配置项，不注销分组。卸载后可以再次 `Load()` 或 `Load<TClass, TConfig>` 重新填充。
+`Unload(Type)` 和 `Unload()` 只清空配置项，分组注册仍然保留，之后可以再次调用 `Load()` 或 `Load<TClass, TConfig>`。
 
 ## 热重载
 
-`Unload` + `Load` 组合实现单项重载：
+单项重载就是先卸载再加载：
 
 ```csharp
 repo.Unload<ICharacterConfig>("chestnut");
@@ -120,13 +120,13 @@ repo.Load<ICharacterConfig, CharacterData>("chestnut");
 
 ## 哈希
 
-`Sha256` 属性提供所有已加载配置文件的整体哈希：
+`Sha256` 属性返回所有已加载配置文件的整体哈希：
 
 ```csharp
 string hash = repo.Sha256;
 ```
 
-将所有文件的 SHA256 排序后拼接再取哈希，**与文件加载顺序无关**。
+实现上先对所有文件的 SHA-256 排序，再拼接计算哈希，所以结果与文件加载顺序无关。
 
 用途：
 
@@ -134,17 +134,18 @@ string hash = repo.Sha256;
 - 存档时记录配置版本
 - 客户端 / 服务器一致性校验
 
-**并发语义**：加载或卸载进行中读取 `Sha256`，得到的是“调用瞬间”已加载文件的哈希集合，不保证对应某一完整时刻。建议在 `Load()` / `Unload` 系列完成后读取。
+加载或卸载进行中读取 `Sha256`，得到的是读取那一刻已加载文件的哈希集合，不保证对应某个完整时刻。尽量在 `Load()` / `Unload` 系列调用完成后再读。
 
 ## 线程安全
 
-- 内部使用四个 `ConcurrentDictionary` 保存状态：分组→表、表内 `itemId`→对象、`itemId`→路径、分组→注册信息
-- 查询路径无锁；`Add` / 单项 `Load` / `Save` / `Unload` 这些会修改缓存的操作由同一把锁串行化（`Load()` 全量扫描本身不持锁，逐项加锁）
-- 同一项被多个线程同时加载时，只有一个线程成功，其余返回 `false`
-- 同一项被多个线程同时卸载时，只有一个线程成功
-- `GetAllId` / `GetAllConfigType` 返回调用瞬间的 `Keys` 快照；`Load()` 遍历分组时不持锁，期间新增的分组可能不被本次扫描
+- 内部用四个 `ConcurrentDictionary` 保存状态：分组→表、表内 `itemId`→对象、`itemId`→路径、分组→注册信息
+- 查询不加锁；`Add`、单项 `Load`、`Save`、`Unload` 由同一把锁串行执行
+- `Load()` 全量扫描不持锁，每加载一项时单独加锁
+- 多个线程同时加载同一项时，只有一个线程返回 `true`，其余返回 `false`
+- 多个线程同时卸载同一项时，只有一个线程能移除成功
+- `GetAllId` / `GetAllConfigType` 返回调用时的 `Keys` 集合；`Load()` 遍历分组期间新增的分组可能不在本次扫描范围内
 
-**加载与卸载的并发语义**：加载在读取文件前先捕获分组表，写入缓存前会在锁内确认该表仍未被 `Unload` 替换；若已被替换则返回 `false`，不会出现“返回成功但配置查不到”的丢失更新。查询方可能短暂读到卸载前的旧表，这属于快照语义，不会读到半初始化状态。
+加载操作在读取文件前先取到当前分组表，写回缓存前会在锁内检查这张表是否已被 `Unload` 替换。如果已被替换，本次加载返回 `false`，不会写进旧表。查询方在卸载完成前仍可能读到旧表。
 
 ## 生命周期
 
